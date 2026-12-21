@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Mock DNP DS-RX1HS as a CUPS backend, for the test simulator only. Never installed on the real Pi.
+# It mimics what Gutenprint's DNP backend reports to CUPS (marker-message "N native prints remaining",
+# offline-report when the printer isn't there), so the queue, heal, UI and booth app can be tested.
+#
+# State lives in /run/dnpmock (the tests flip these files):
+#   connected     exists = printer plugged in and switched on
+#   serial        printer serial (changing it = swapping in a different printer)
+#   media         prints left on the roll
+#   fault         none | jam | ribbon | door | hang
+#   print_secs    seconds per print (real DS-RX1HS: about 12)
+#   printed.log   one line per sheet "printed"
+D=/run/dnpmock
+mkdir -p "$D"
+[ -s "$D/serial" ] || echo MOCK0001 > "$D/serial"
+[ -s "$D/media" ] || echo 700 > "$D/media"
+[ -s "$D/print_secs" ] || echo 12 > "$D/print_secs"
+[ -s "$D/fault" ] || echo none > "$D/fault"
+serial="$(cat "$D/serial")"
+# One reason per STATE line: CUPS applies a single +/- to a whole comma list.
+clear_reasons() {
+  local r
+  for r in media-empty media-empty-error media-jam-error marker-supply-empty-error door-open-error offline-report; do
+    echo "STATE: -$r" >&2
+  done
+}
+
+if [ $# -eq 0 ]; then   # device discovery (lpinfo -v)
+  if [ -e "$D/connected" ]; then
+    echo "direct dnpmock://dnp-dsrx1/$serial \"Dai Nippon Printing DS-RX1\" \"DNP DS-RX1HS (mock $serial)\" \"MFG:Dai Nippon Printing;MDL:DS-RX1;CLS:PRINTER;\" \"\""
+  fi
+  exit 0
+fi
+
+markers() {
+  local n; n="$(cat "$D/media")"
+  echo "ATTR: marker-colors=none" >&2
+  echo "ATTR: marker-names=\"Ribbon\"" >&2
+  echo "ATTR: marker-types=ribbonWax" >&2
+  echo "ATTR: marker-levels=$(( n * 100 / 700 ))" >&2
+  echo "ATTR: marker-message=\"$n native prints remaining on '6x4' media\"" >&2
+}
+
+# Like Gutenprint: look for the printer for a while, then ask CUPS to retry the job later.
+echo "STATE: +connecting-to-device" >&2
+want="${DEVICE_URI##*/}"
+for _ in $(seq 1 10); do
+  if [ -e "$D/connected" ] && [ "$(cat "$D/serial")" = "$want" ]; then break; fi
+  sleep 1
+done
+if ! { [ -e "$D/connected" ] && [ "$(cat "$D/serial")" = "$want" ]; }; then
+  echo "STATE: -connecting-to-device" >&2
+  echo "STATE: +offline-report" >&2
+  echo "ERROR: Printer open failure (No matching printers found!)" >&2
+  exit 6   # CUPS_BACKEND_RETRY
+fi
+echo "STATE: -connecting-to-device" >&2
+echo "STATE: -offline-report" >&2
+
+if [ "${CONTENT_TYPE:-}" = "application/vnd.cups-command" ]; then   # ReportLevels
+  cat "${6:-/dev/stdin}" > /dev/null
+  markers
+  exit 0
+fi
+
+case "$(cat "$D/fault")" in
+  jam)    echo "STATE: +media-jam-error" >&2;            echo "ERROR: Printer reported: Paper jam" >&2; exit 4 ;;
+  ribbon) echo "STATE: +marker-supply-empty-error" >&2;  echo "ERROR: Printer reported: Ribbon empty" >&2; exit 4 ;;
+  door)   echo "STATE: +door-open-error" >&2;            echo "ERROR: Printer reported: Cover open" >&2; exit 4 ;;
+  hang)   trap 'exit 0' TERM; echo "INFO: Printing (mock hang)" >&2; while :; do sleep 1; done ;;
+esac
+
+if [ "$(cat "$D/media")" -le 0 ]; then
+  markers
+  echo "STATE: +media-empty" >&2
+  echo "ERROR: Printer reported: Media empty" >&2
+  exit 4   # CUPS_BACKEND_STOP
+fi
+
+bytes="$(cat "${6:-/dev/stdin}" | wc -c)"
+copies="${4:-1}"
+echo "INFO: Printing" >&2
+for _ in $(seq 1 "$copies"); do
+  sleep "$(cat "$D/print_secs")"
+  echo $(( $(cat "$D/media") - 1 )) > "$D/media"
+  echo "$(date +%s) job=$1 user=$2 title=$3 bytes=$bytes options=$5" >> "$D/printed.log"
+done
+markers
+clear_reasons
+echo "INFO: Ready" >&2
+exit 0

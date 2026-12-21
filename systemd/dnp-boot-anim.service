@@ -1,0 +1,14 @@
+[Unit]
+Description=DNP boot splash countdown
+# Runs from the first moment of systemd (root is already mounted by the initramfs) until the UI draws.
+DefaultDependencies=no
+Before=shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/dnp-boot-anim
+Nice=-5
+
+[Install]
+WantedBy=sysinit.target

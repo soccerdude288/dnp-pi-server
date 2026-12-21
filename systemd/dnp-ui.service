@@ -1,0 +1,29 @@
+[Unit]
+Description=DNP print server touchscreen
+# Start as early as possible: the UI shows its own STARTING UP screen and ticks off CUPS, the network
+# and the printer as they come up. Normal services wait for basic.target, which waits ~4.5 s for
+# cloud-init on this image, so opt out and add back only what the UI needs: mounted filesystems
+# (calibration lives on /boot/firmware) and a clean stop at shutdown.
+DefaultDependencies=no
+After=local-fs.target systemd-tmpfiles-setup.service
+Before=shutdown.target
+Conflicts=shutdown.target
+Wants=cups.service
+# Never give up restarting.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/python3 /opt/dnp-pi-server/dnp_ui.py
+Restart=always
+RestartSec=2
+# The UI pings the watchdog every half second; if it hangs for 30 s systemd kills and restarts it.
+WatchdogSec=30
+# A frozen UI won't exit politely: don't wait the default 90 s before SIGKILL.
+TimeoutStopSec=8
+MemoryMax=200M
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

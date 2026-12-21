@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Makes sure the CUPS queue "dnp" points at whichever DNP printer is plugged in.
+# Runs at boot and on every USB plug-in of a DNP (udev -> dnp-queue.service), so a swapped
+# printer (different serial = different device URI) is picked up with no keyboard needed.
+#
+# Queue options the booth app expects:
+# ipp://<pi>:631/printers/dnp, 4x6 (w288h432), shared, held (not dropped) when the printer stops.
+set -uo pipefail
+
+QUEUE="${DNP_QUEUE:-dnp}"
+log() { echo "dnp-queue: $*"; }
+
+# Wait for CUPS to answer (it can still be starting at boot).
+for _ in $(seq 1 30); do lpstat -r >/dev/null 2>&1 && break; sleep 1; done
+
+# gutenprint53+usb is the real one; dnpmock exists only in the test simulator (sim/).
+schemes="$(ls /usr/lib/cups/backend 2>/dev/null | grep -E '^(gutenprint[0-9]*\+usb|dnpmock)$' | paste -sd, -)"
+if [ -z "$schemes" ]; then
+  log "no Gutenprint USB backend installed (printer-driver-gutenprint missing?)"
+  exit 1
+fi
+
+# The backend can take a few seconds to see a printer that was just switched on.
+uri=""
+for _ in $(seq 1 6); do
+  uri="$(lpinfo --include-schemes "$schemes" -v 2>/dev/null | awk '{print $2}' \
+        | grep -i -E 'dnp|dsrx1|ds-rx1|dai.?nippon' | head -n 1 || true)"
+  [ -n "$uri" ] && break
+  sleep 5
+done
+if [ -z "$uri" ]; then
+  log "no DNP printer on USB; leaving the queue as it is"
+  exit 0
+fi
+
+current="$(lpstat -v "$QUEUE" 2>/dev/null | sed -n 's/^device for [^:]*: //p')"
+if [ "$current" = "$uri" ]; then
+  log "queue $QUEUE already points at $uri"
+elif [ -n "$current" ]; then
+  log "printer changed: $current -> $uri"
+  lpadmin -p "$QUEUE" -v "$uri"
+else
+  models="$(lpinfo -m 2>/dev/null || true)"
+  model="$(printf '%s\n' "$models" | grep -i -E 'rx1.?hs' | head -n 1 | awk '{print $1}')"
+  [ -n "$model" ] || model="$(printf '%s\n' "$models" | grep -i -E 'ds-?rx1|dsrx1' | head -n 1 | awk '{print $1}')"
+  if [ -z "$model" ]; then
+    log "Gutenprint has no DS-RX1 driver (need 5.3.3+). Try: lpinfo -m | grep -i dnp"
+    exit 1
+  fi
+  log "creating queue $QUEUE: $uri with $model"
+  lpadmin -p "$QUEUE" -E -v "$uri" -m "$model" \
+    -o printer-is-shared=true \
+    -o printer-error-policy=retry-current-job \
+    -o job-sheets-default=none \
+    -o PageSize=w288h432 \
+    -o print-scaling-default=fill
+  lpadmin -d "$QUEUE"
+fi
+
+# AirPrint offers every size in the PPD (eight unnamed "162.6 x ..." mm sizes on an iPad). Keep only
+# 4x6 and the 2x6 strip sheet the booth app uses (all a 4x6 PC roll can print), sized as exact
+# borderless inches. For a 6x8 roll add w432h576 via DNP_KEEP_SIZES.
+# Idempotent; re-applied every boot, so it also works on a locked SD card. Only trims: a size
+# already removed comes back only from a fresh PPD (lpadmin -m, or a saved untrimmed copy).
+KEEP_SIZES="${DNP_KEEP_SIZES:-w288h432 w288h432-div2}"
+ppd="/etc/cups/ppd/$QUEUE.ppd"
+if [ -f "$ppd" ]; then
+  trimmed="$(awk -v keep=" $KEEP_SIZES " '
+    /^\*([A-Za-z_-]+\.)?(PageSize|PageRegion|ImageableArea|PaperDimension) / {
+      n = $2; sub(/[\/:].*/, "", n)
+      if (index(keep, " " n " ") == 0) next
+      # Gutenprint pads each size with bleed (4x6 is 297.6 x 460.8 pt with 9.12 pt margins), so CUPS
+      # names it "custom_104.99x162.56mm", iOS shows "105 x 162.6 mm" and letterboxes photos. Resize
+      # each kept wWWWhHHH size to exactly WWW x HHH pt with zero margins: 4x6 becomes
+      # na_index-4x6_4x6in ("4 x 6 in") and iOS treats the paper as borderless. The driver scales the
+      # page up ~3% onto its print area, so ~2 mm per edge is lost to the cut (test print 2026-12-18).
+      if (match(n, /^w[0-9]+h[0-9]+/)) {
+        split(substr(n, 2, RLENGTH - 1), wh, "h")
+        if ($1 ~ /PageSize$/ || $1 ~ /PageRegion$/) sub(/PageSize\[[0-9. ]+\]/, "PageSize[" wh[1] " " wh[2] "]")
+        else if ($1 ~ /ImageableArea$/) sub(/"[^"]*"/, "\"0 0 " wh[1] " " wh[2] "\"")
+        else if ($1 ~ /PaperDimension$/) sub(/"[^"]*"/, "\"" wh[1] " " wh[2] "\"")
+      }
+    }
+    { print }' "$ppd")"
+  if [ -n "$trimmed" ] && [ "$trimmed" != "$(cat "$ppd")" ]; then
+    printf '%s\n' "$trimmed" > "$ppd"
+    log "trimmed $ppd to: $KEEP_SIZES"
+    systemctl restart cups 2>/dev/null || true
+    for _ in $(seq 1 30); do lpstat -r >/dev/null 2>&1 && break; sleep 1; done
+  fi
+fi
+
+# Re-enable after a printer swap or a fault, unless the operator paused it on the touchscreen.
+if [ ! -e /run/dnp/paused ]; then
+  cupsenable "$QUEUE" 2>/dev/null || true
+  cupsaccept "$QUEUE" 2>/dev/null || true
+fi

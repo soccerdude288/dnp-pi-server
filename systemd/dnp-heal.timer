@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the DNP print path every 20 seconds
+
+[Timer]
+OnBootSec=45
+OnUnitActiveSec=20
+AccuracySec=2
+
+[Install]
+WantedBy=timers.target

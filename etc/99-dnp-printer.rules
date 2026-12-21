@@ -1,0 +1,4 @@
+# A DNP printer was plugged in or switched on: (re)point the CUPS queue at it.
+# DNP uses two USB vendor IDs: 0x1343 (DS-RX1/RX1HS, DS40, DS80) and 0x1452 (DS620, DS820, QW410).
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1343", TAG+="systemd", ENV{SYSTEMD_WANTS}+="dnp-queue.service"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1452", TAG+="systemd", ENV{SYSTEMD_WANTS}+="dnp-queue.service"

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Runs every 20 s (dnp-heal.timer). Puts the print path back together without anyone touching it:
+#   - CUPS not answering        -> restart it
+#   - queue missing             -> run dnp-queue (if a printer is plugged in)
+#   - queue disabled/rejecting  -> enable/accept it, unless the operator paused it on the touchscreen
+set -uo pipefail
+
+QUEUE="${DNP_QUEUE:-dnp}"
+log() { echo "dnp-heal: $*"; }
+
+if ! timeout 10 lpstat -r >/dev/null 2>&1; then
+  log "CUPS not answering, restarting it"
+  systemctl restart cups.service
+  exit 0
+fi
+
+if ! lpstat -p "$QUEUE" >/dev/null 2>&1; then
+  if grep -qs -E '^(1343|1452)$' /sys/bus/usb/devices/*/idVendor || { [ -n "${DNP_MOCK_DIR:-}" ] && [ -e "$DNP_MOCK_DIR/connected" ]; }; then
+    log "queue $QUEUE missing with a DNP plugged in, creating it"
+    systemctl start --no-block dnp-queue.service
+  fi
+  exit 0
+fi
+
+# Operator pause from the touchscreen: leave it alone (the flag is cleared by RESUME or a reboot).
+[ -e /run/dnp/paused ] && exit 0
+
+if lpstat -p "$QUEUE" 2>/dev/null | grep -q -E 'disabled'; then
+  log "queue $QUEUE was stopped ($(lpstat -p "$QUEUE" -l | tr '\n' ' ' | cut -c1-160)), re-enabling"
+  cupsenable "$QUEUE"
+fi
+if lpstat -a "$QUEUE" 2>/dev/null | grep -q 'not accepting'; then
+  log "queue $QUEUE was rejecting jobs, accepting again"
+  cupsaccept "$QUEUE"
+fi

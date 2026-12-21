@@ -1,0 +1,27 @@
+#!/bin/sh
+# Keeps the boot splash moving: redraws the countdown + progress-bar strip twice a second, from the
+# moment systemd starts until the UI's first frame (the UI creates /run/dnp-ui.started). The strips
+# are pre-rendered by `dnp_ui.py --boot-frames`, one per half second of uptime. Gives up after 60 s.
+D=/opt/dnp-pi-server
+[ -f "$D/boot-frames.raw" ] && [ -f "$D/boot-frames.env" ] || exit 0
+. "$D/boot-frames.env"
+
+fb=""
+for d in /sys/class/graphics/fb*; do
+  case "$(cat "$d/name" 2>/dev/null)" in fb_*) fb="/dev/${d##*/}" ;; esac
+done
+[ -n "$fb" ] || exit 0
+
+last=-1
+while [ ! -e /run/dnp-ui.started ]; do
+  up=$(cut -d' ' -f1 /proc/uptime)
+  i=$(awk -v u="$up" -v f="$FPS" 'BEGIN { print int(u * f) }')
+  [ "$i" -ge "$COUNT" ] && exit 0
+  if [ "$i" != "$last" ]; then
+    dd if="$D/boot-frames.raw" of="$fb" bs="$STRIP_BYTES" skip="$i" count=1 \
+       seek="$STRIP_OFFSET" oflag=seek_bytes conv=notrunc status=none 2>/dev/null
+    last=$i
+  fi
+  sleep 0.1
+done
+exit 0

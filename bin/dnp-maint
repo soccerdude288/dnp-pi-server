@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Maintenance for the DNP print server.
+#
+#   sudo dnp-maint status      overlay (SD lock), queue, printer, power and temperature
+#   sudo dnp-maint lock        make the SD card read-only (overlay filesystem), then reboot
+#   sudo dnp-maint unlock      make the SD card writable again, then reboot
+#   sudo dnp-maint update      apt upgrade (only when unlocked)
+#   sudo dnp-maint calibrate   forget the touch calibration and restart the screen
+#   sudo dnp-maint logs        recent logs from the screen, queue, heal and CUPS
+set -euo pipefail
+
+BOOT=/boot/firmware; [ -d "$BOOT" ] || BOOT=/boot
+QUEUE="${DNP_QUEUE:-dnp}"
+
+need_root() { [ "$(id -u)" -eq 0 ] || { echo "Run with sudo: sudo dnp-maint $*" >&2; exit 1; }; }
+locked() { [ "$(findmnt -n -o FSTYPE /)" = "overlay" ]; }
+boot_rw() { mount -o remount,rw "$BOOT"; }
+boot_ro() { sync; mount -o remount,ro "$BOOT" 2>/dev/null || true; }
+
+case "${1:-status}" in
+  status)
+    if locked; then echo "SD card:  LOCKED (changes vanish on reboot)"; else echo "SD card:  WRITABLE (run 'sudo dnp-maint lock' before an event)"; fi
+    grep -q 'overlayroot=tmpfs' "$BOOT/cmdline.txt" && echo "          next boot: locked" || echo "          next boot: writable"
+    echo "Host:     $(hostname)  $(hostname -I 2>/dev/null)"
+    echo "Printer:  $(grep -qs -E '^(1343|1452)$' /sys/bus/usb/devices/*/idVendor && echo 'DNP on USB' || echo 'NOT on USB')"
+    lpstat -p "$QUEUE" -l 2>/dev/null || echo "Queue:    no queue named $QUEUE"
+    lpstat -o "$QUEUE" 2>/dev/null || true
+    command -v vcgencmd >/dev/null && echo "Power:    $(vcgencmd get_throttled)  (0x0 = fine; bit 0x1/0x10000 = under-voltage)"
+    echo "Temp:     $(awk '{printf "%.0f C", $1/1000}' /sys/class/thermal/thermal_zone0/temp)"
+    echo "Memory:   $(free -m | awk '/Mem:/ {print $3 " MB used of " $2}')"
+    ;;
+  lock)
+    need_root lock
+    locked && { echo "Already locked."; exit 0; }
+    boot_rw
+    raspi-config nonint enable_overlayfs
+    boot_ro
+    echo "Locked. Rebooting into read-only mode..."
+    systemctl reboot
+    ;;
+  unlock)
+    need_root unlock
+    boot_rw
+    if locked; then
+      # raspi-config can't edit the lower filesystem from inside the overlay; cmdline.txt is enough.
+      sed -i 's/ *overlayroot=tmpfs//' "$BOOT/cmdline.txt"
+    else
+      raspi-config nonint disable_overlayfs
+    fi
+    boot_ro
+    echo "Unlocked. Rebooting into writable mode..."
+    systemctl reboot
+    ;;
+  update)
+    need_root update
+    locked && { echo "Unlock first: sudo dnp-maint unlock" >&2; exit 1; }
+    boot_rw
+    apt-get update && apt-get -y full-upgrade
+    boot_ro
+    echo "Updated. Reboot, test a print, then: sudo dnp-maint lock"
+    ;;
+  calibrate)
+    need_root calibrate
+    boot_rw
+    rm -f "$BOOT/dnp-ui.json"
+    boot_ro
+    systemctl restart dnp-ui.service
+    echo "Tap the four crosses on the screen."
+    ;;
+  logs)
+    journalctl -b --no-pager -n 200 -u dnp-ui -u dnp-queue -u dnp-heal -u cups
+    ;;
+  *)
+    sed -n '2,10p' "$0"; exit 1 ;;
+esac

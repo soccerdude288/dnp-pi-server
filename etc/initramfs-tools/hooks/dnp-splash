@@ -1,0 +1,15 @@
+#!/bin/sh
+# initramfs-tools hook (installed by install.sh): pack the LCD driver and the pre-rendered boot splash
+# into the initramfs, so the screen shows STARTING UP ~7 s after power-on instead of staying white
+# until the root filesystem's udev loads the driver at ~14 s.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+
+. /usr/share/initramfs-tools/hook-functions
+
+SPLASH=/opt/dnp-pi-server/splash.raw
+[ -f "$SPLASH" ] || exit 0
+manual_add_modules spi_bcm2835 fbtft fb_ili9486
+cp "$SPLASH" "$DESTDIR/dnp-splash.raw"
+exit 0

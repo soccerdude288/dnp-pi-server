@@ -1,0 +1,21 @@
+# Print-Job as the booth app sends it (image/jpeg, a media keyword, fill).
+#   ipptool -t -d job=NAME -d media=w288h432 -f photo.jpg ipp://HOST:631/printers/dnp print-job.test
+{
+  NAME "Print-Job like the booth app"
+  OPERATION Print-Job
+  GROUP operation-attributes-tag
+  ATTR charset attributes-charset utf-8
+  ATTR naturalLanguage attributes-natural-language en
+  ATTR uri printer-uri $uri
+  ATTR name requesting-user-name Photobooth
+  ATTR name job-name $job
+  ATTR mimeMediaType document-format image/jpeg
+  GROUP job-attributes-tag
+  ATTR keyword media $media
+  ATTR keyword print-scaling fill
+  ATTR integer copies 1
+  FILE $filename
+  STATUS successful-ok
+  EXPECT job-id OF-TYPE integer
+  DISPLAY job-id
+}

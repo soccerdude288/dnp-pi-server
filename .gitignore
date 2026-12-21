@@ -1,0 +1,24 @@
+.DS_Store
+__pycache__/
+*.pyc
+*.log
+.env
+.env.*
+!.env.example
+*.pem
+.idea/
+.vscode/
+AGENTS.md
+CLAUDE.md
+.claude/
+.agents/
+.scratch/
+.superpowers/
+.playwright-mcp/
+
+# Simulator test output
+sim-results/
+
+# Test VM disks, logs and downloads
+vm/.state/
+vm/.cache/

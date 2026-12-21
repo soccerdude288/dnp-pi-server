@@ -1,0 +1,7 @@
+[Unit]
+Description=Re-enable the DNP print queue and restart CUPS if it stops
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/dnp-heal
+TimeoutStartSec=60
