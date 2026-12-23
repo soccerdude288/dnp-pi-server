@@ -39,7 +39,7 @@ iPad (booth app) ──Wi-Fi──> travel router <──Ethernet/Wi-Fi── Pi
 - **The screen** is a systemd service (`Restart=always`). It pings the systemd watchdog, so if it freezes for 30 s it gets killed and restarted.
 - **CUPS and Avahi** have `Restart=always` with no limit on restarts. `dnp-heal` also restarts CUPS if it stops answering.
 - **The queue** uses `retry-current-job`, so a printer that is off or jammed holds the job instead of dropping it. `dnp-heal` re-enables the queue if CUPS stops it.
-- **Printer swap:** plug in another DNP printer and the queue repoints at its serial number within seconds.
+- **Printer swap:** plug in another DNP printer and the queue repoints at its serial number within seconds. Swapping between a DS40 and a DS-RX1HS also switches the driver.
 - **The whole Pi:** the hardware watchdog reboots it if the kernel or systemd hangs for 15 s.
 - **Network:** Wi-Fi power saving is off, and NetworkManager retries known networks forever.
 - **Power pull:** after `dnp-maint lock` the root filesystem is a RAM overlay, so nothing writes to the SD card. The boot partition stays read-only, and logs are kept in RAM.
@@ -141,6 +141,7 @@ change the setting, then lock again. The CUPS web page is at `http://dnp-pi.loca
 | `.local` doesn't resolve on the iPad | Use the IP address shown in the header. Reserve it on the router. |
 | iPad share sheet doesn't list the printer | AirPrint needs `urf-supported`. `install.sh` says whether the queue advertises it. Apps that print straight to the IPP address don't need AirPrint. |
 | Prints crop wrongly | `lpoptions -p dnp -l \| grep PageSize` should show `*w288h432`. |
+| Wrong driver (colors off, sizes missing) | `lpoptions -p dnp \| grep -o "printer-make-and-model=[^ ]*"` should name the printer on USB (DS40 or DS-RX1HS). `dnp-queue` checks this at boot and rebuilds the queue with the right driver. `DNP_PRINTER=ds40` or `rx1` forces one. |
 | iPad shows "105 x 162.6 mm" sizes, or white bands on photos | `dnp-queue` trims the PPD to 4x6 and the 2x6 strip sheet and resizes them to exact borderless inches, so AirPrint offers "4 x 6 in" and iOS fills the page. `DNP_KEEP_SIZES` can add others, such as 6x8. Check: `ipptool -tv ipp://localhost/printers/dnp get-printer-attributes.test \| grep media-supported` shows `na_index-4x6_4x6in`. The iPad caches sizes: force-quit Photos or restart it. |
 
 ## Tests
@@ -159,8 +160,8 @@ python3 sim/run_tests.py dnp-pi
 ## Status
 
 Developed with a Pi 3B+, a generic 3.5" ILI9486 touchscreen, and used with a DS-RX1HS and a DS40.
-`bin/dnp-queue` accepts any DNP printer it finds on USB and sets it up with Gutenprint's DS-RX1 driver;
-models other than those two are untested. Still to confirm on the hardware:
+`bin/dnp-queue` picks Gutenprint's driver for whichever of the two is plugged in. Any other DNP printer gets
+the DS40 driver and is untested. Still to confirm on the hardware:
 
 - [ ] `dnp-maint lock` on both Bookworm and Trixie.
 - [ ] Pulling the power mid-print, repeatedly, with a clean boot each time.

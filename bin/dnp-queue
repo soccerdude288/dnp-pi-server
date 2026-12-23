@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Makes sure the CUPS queue "dnp" points at whichever DNP printer is plugged in.
 # Runs at boot and on every USB plug-in of a DNP (udev -> dnp-queue.service), so a swapped
-# printer (different serial = different device URI) is picked up with no keyboard needed.
+# printer (different serial = different device URI) is picked up with no keyboard needed, and a
+# swap between models (DS40 <-> DS-RX1HS) also switches the driver.
 #
 # Queue options the booth app expects:
 # ipp://<pi>:631/printers/dnp, 4x6 (w288h432), shared, held (not dropped) when the printer stops.
@@ -33,21 +34,31 @@ if [ -z "$uri" ]; then
   exit 0
 fi
 
-current="$(lpstat -v "$QUEUE" 2>/dev/null | sed -n 's/^device for [^:]*: //p')"
-if [ "$current" = "$uri" ]; then
-  log "queue $QUEUE already points at $uri"
-elif [ -n "$current" ]; then
-  log "printer changed: $current -> $uri"
-  lpadmin -p "$QUEUE" -v "$uri"
-else
-  models="$(lpinfo -m 2>/dev/null || true)"
-  model="$(printf '%s\n' "$models" | grep -i -E 'rx1.?hs' | head -n 1 | awk '{print $1}')"
-  [ -n "$model" ] || model="$(printf '%s\n' "$models" | grep -i -E 'ds-?rx1|dsrx1' | head -n 1 | awk '{print $1}')"
-  if [ -z "$model" ]; then
-    log "Gutenprint has no DS-RX1 driver (need 5.3.3+). Try: lpinfo -m | grep -i dnp"
-    exit 1
-  fi
-  log "creating queue $QUEUE: $uri with $model"
+# Pick the driver for the printer that is actually plugged in. The Gutenprint backend names the
+# model in the URI (gutenprint53+usb://dnp-ds40/<serial>, .../dnp-dsrx1/<serial>); DNP_PRINTER=ds40
+# or rx1 overrides.
+want="${DNP_PRINTER:-}"
+if [ -z "$want" ]; then
+  case "$(printf '%s' "$uri" | tr '[:upper:]' '[:lower:]')" in
+    *ds40*|*ds-40*) want=ds40 ;;
+    *rx1*)          want=rx1 ;;
+    *)              want=ds40 ;;
+  esac
+fi
+models="$(lpinfo -m 2>/dev/null || true)"
+pick() { printf '%s\n' "$models" | grep -i -E "$1" | head -n 1 | awk '{print $1}'; }
+case "$want" in
+  ds40) model="$(pick 'ds-?40([^0-9]|$)')"; match='ds-?40([^0-9]|$)' ;;
+  rx1)  model="$(pick 'rx1.?hs')"; [ -n "$model" ] || model="$(pick 'ds-?rx1|dsrx1')"; match='rx1' ;;
+  *)    log "DNP_PRINTER must be ds40 or rx1, not '$want'"; exit 1 ;;
+esac
+if [ -z "$model" ]; then
+  log "Gutenprint has no $want driver (need 5.3.3+). Try: lpinfo -m | grep -i dnp"
+  exit 1
+fi
+
+# -m replaces the PPD, so the queue defaults are set again with it. The 4x6 trim below re-applies.
+make_queue() {
   lpadmin -p "$QUEUE" -E -v "$uri" -m "$model" \
     -o printer-is-shared=true \
     -o printer-error-policy=retry-current-job \
@@ -55,6 +66,23 @@ else
     -o PageSize=w288h432 \
     -o print-scaling-default=fill
   lpadmin -d "$QUEUE"
+}
+
+current="$(lpstat -v "$QUEUE" 2>/dev/null | sed -n 's/^device for [^:]*: //p')"
+if [ -z "$current" ]; then
+  log "creating queue $QUEUE: $uri with $model"
+  make_queue
+else
+  driver="$(lpoptions -p "$QUEUE" 2>/dev/null | grep -o "printer-make-and-model='[^']*'" | cut -d"'" -f2)"
+  if [ -n "$driver" ] && ! printf '%s' "$driver" | grep -q -i -E "$match"; then
+    log "wrong driver for $want: '$driver' -> $model"
+    make_queue
+  elif [ "$current" != "$uri" ]; then
+    log "printer changed: $current -> $uri"
+    lpadmin -p "$QUEUE" -v "$uri"
+  else
+    log "queue $QUEUE already points at $uri ($driver)"
+  fi
 fi
 
 # AirPrint offers every size in the PPD (eight unnamed "162.6 x ..." mm sizes on an iPad). Keep only
